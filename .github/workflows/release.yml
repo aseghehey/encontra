@@ -1,12 +1,76 @@
-# A tag like v0.1.0 builds the binaries and attaches them to a GitHub release.
+# Releases encontra's binaries (Apple silicon macOS, x86_64 Linux) on
+# GitHub, each tarball with its checksum.
+#
+# - Every Monday morning (7 AM CST): if main has changed since the latest
+#   release, it's released as the next version: the version in Cargo.toml
+#   when that's newer (bump it for a minor or major release), else the
+#   latest release's patch plus one. The version is stamped into the build;
+#   nothing is committed.
+# - "Run workflow" (Actions tab): the same, now.
+# - A v* tag: that tag, as it is.
 name: Release
 on:
+  schedule:
+    - cron: "0 13 * * 1" # Mondays, 7 AM CST (8 AM CDT): GitHub schedules run on UTC
+  workflow_dispatch:
   push:
     tags: ["v*"]
 permissions:
   contents: write
+concurrency:
+  group: release
+  cancel-in-progress: false
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      version: ${{ steps.v.outputs.version }}
+      release: ${{ steps.v.outputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          if [ "${GITHUB_REF_TYPE}" = tag ]; then
+            tag="${GITHUB_REF_NAME}"
+            release=true
+            gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 && release=false
+          else
+            latest=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName 2>/dev/null || echo "")
+            base=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+            if [ -n "$latest" ] && git rev-parse -q --verify "refs/tags/$latest" >/dev/null && \
+               [ "$(git rev-parse "$latest^{commit}")" = "$(git rev-parse HEAD)" ]; then
+              echo "main hasn't changed since $latest"; tag="$latest"; release=false
+            else
+              # The next version: the configured one if it's newer, else the latest's patch + 1.
+              next=$(python3 - "$base" "${latest#v}" <<'PY'
+          import sys
+          base, latest = sys.argv[1], sys.argv[2]
+          p = lambda v: tuple(int(x) for x in v.split("-")[0].split(".")[:3])
+          if not latest:
+              print(base)
+          elif p(base) > p(latest):
+              print(base)
+          else:
+              a, b, c = p(latest)
+              print(f"{a}.{b}.{c + 1}")
+          PY
+              )
+              tag="v$next"; release=true
+            fi
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          echo "tag $tag, release $release"
   build:
+    needs: version
+    if: needs.version.outputs.release == 'true'
     strategy:
       matrix:
         include:
@@ -22,6 +86,12 @@ jobs:
           targets: ${{ matrix.target }}
       - if: matrix.target == 'x86_64-unknown-linux-musl'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Stamp the version
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          perl -0pi -e 's/^version = "[^"]*"/version = "$ENV{VERSION}"/m' Cargo.toml
+          perl -0pi -e 's/(name = "encontra"\nversion = )"[^"]*"/$1"$ENV{VERSION}"/' Cargo.lock
       - run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Package
         run: |
@@ -34,7 +104,7 @@ jobs:
           name: encontra-${{ matrix.target }}
           path: encontra-${{ matrix.target }}.tar.gz*
   release:
-    needs: build
+    needs: [version, build]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -42,5 +112,7 @@ jobs:
           merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ needs.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           files: encontra-*
           generate_release_notes: true

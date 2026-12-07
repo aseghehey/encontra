@@ -163,10 +163,13 @@ cargo zigbuild --release --target x86_64-unknown-linux-musl    # a static Linux 
 
 ## Releasing
 
-Bump `version` in `Cargo.toml` (and `.claude-plugin/plugin.json`), commit, then
-tag and push: `git tag -a v0.2.0 -m "encontra 0.2.0" && git push origin v0.2.0`.
-The Release workflow builds both binaries and publishes them with checksums
-and generated notes.
+Releases go out every Monday morning on their own (the Release workflow,
+7 AM CST, 13:00 UTC): if `main` has changed since the latest release, both
+binaries are built and published with their checksums and generated notes,
+as the next version: the latest release's patch plus one, or the `version`
+in `Cargo.toml` when that's newer (bump it there, and in
+`.claude-plugin/plugin.json`, for a minor or major release). **Run workflow**
+in the Actions tab releases now the same way; a `v*` tag releases that tag.
 
 ## Acknowledgements
 
